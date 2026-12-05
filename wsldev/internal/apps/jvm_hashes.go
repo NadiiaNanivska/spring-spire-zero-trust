@@ -43,10 +43,12 @@ var jvmServices = map[string]jvmService{
 }
 
 const (
-	jvmHashesManifestRel = "spiffe-spire/base/jvm-hashes-configmap.yaml"
-	jvmAgentConfigRel     = "spiffe-spire/base/agent-configmap.yaml"
-	spireNamespace       = "spire"
-	spireAgentDaemonSet  = "spire-agent"
+	jvmHashesManifestRel     = "spiffe-spire/base/jvm-hashes-configmap.yaml"
+	jvmAgentConfigRel        = "spiffe-spire/base/agent-configmap.yaml"
+	jvmAgentConfigDefaultRel = "spiffe-spire/overlays/default/agent-configmap-patch.yaml"
+	jvmAttestorInitContainer = "install-jvm-attestor"
+	spireNamespace           = "spire"
+	spireAgentDaemonSet      = "spire-agent"
 )
 
 // JVMSigningKeyEnv contains a base64-encoded Ed25519 private key (64 bytes).
@@ -141,11 +143,8 @@ func SyncJVMHashes(deployed []string) error {
 		return err
 	}
 
-	if err := syncJVMTrustedPublicKey(root); err != nil {
+	if err := syncAgentConfig(root); err != nil {
 		return err
-	}
-	if err := kubernetes.Kubectl("apply", "-f", filepath.Join(root, filepath.FromSlash(jvmAgentConfigRel))); err != nil {
-		return fmt.Errorf("apply JVM attestor public key: %w", err)
 	}
 
 	if err := kubernetes.Kubectl("apply", "-f", manifestPath); err != nil {
@@ -165,6 +164,52 @@ func SyncJVMHashes(deployed []string) error {
 
 	fmt.Println("jvm-hashes: ConfigMap applied and spire-agent restarted (hash cache cleared)")
 	return nil
+}
+
+// syncAgentConfig applies the agent ConfigMap that matches the running DaemonSet.
+// The default overlay has no JVM plugin binary; applying the custom-jvm config there
+// makes the agent crash before the rollout can finish.
+func syncAgentConfig(root string) error {
+	installsPlugin, err := agentInstallsJVMPlugin()
+	if err != nil {
+		return err
+	}
+	if !installsPlugin {
+		fmt.Println("jvm-hashes: spire-agent has no JVM plugin; applying the default agent config")
+		path := filepath.Join(root, filepath.FromSlash(jvmAgentConfigDefaultRel))
+		if err := kubernetes.Kubectl("apply", "-f", path); err != nil {
+			return fmt.Errorf("apply default agent config: %w", err)
+		}
+		return nil
+	}
+
+	if err := syncJVMTrustedPublicKey(root); err != nil {
+		return err
+	}
+	if err := kubernetes.Kubectl("apply", "-f", filepath.Join(root, filepath.FromSlash(jvmAgentConfigRel))); err != nil {
+		return fmt.Errorf("apply JVM attestor public key: %w", err)
+	}
+	return nil
+}
+
+func agentInstallsJVMPlugin() (bool, error) {
+	out, err := kubernetes.KubectlOutput(
+		"get", "daemonset/"+spireAgentDaemonSet, "-n", spireNamespace,
+		"-o", "jsonpath={.spec.template.spec.initContainers[*].name}",
+	)
+	if err != nil {
+		return false, fmt.Errorf("read spire-agent DaemonSet: %w", err)
+	}
+	return initContainersIncludeJVMPlugin(out), nil
+}
+
+func initContainersIncludeJVMPlugin(names string) bool {
+	for _, name := range strings.Fields(names) {
+		if name == jvmAttestorInitContainer {
+			return true
+		}
+	}
+	return false
 }
 
 // syncJVMTrustedPublicKey injects the derived public key into the local agent ConfigMap.

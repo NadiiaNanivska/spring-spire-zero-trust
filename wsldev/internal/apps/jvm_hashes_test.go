@@ -94,6 +94,18 @@ func TestReadExistingHashes_missingFile(t *testing.T) {
 	}
 }
 
+func TestInitContainersIncludeJVMPlugin(t *testing.T) {
+	if initContainersIncludeJVMPlugin("init install-jvm-attestor") != true {
+		t.Fatal("expected custom-jvm init containers to include the plugin installer")
+	}
+	if initContainersIncludeJVMPlugin("init") != false {
+		t.Fatal("expected the default overlay init container list to exclude the plugin installer")
+	}
+	if initContainersIncludeJVMPlugin("") != false {
+		t.Fatal("expected an empty init container list to exclude the plugin installer")
+	}
+}
+
 func TestSyncJVMHashes_noJVMArgs(t *testing.T) {
 	if err := SyncJVMHashes([]string{"payments-sa", "orders-sa"}); err != nil {
 		t.Errorf("expected no-op for non-JVM args, got %v", err)
